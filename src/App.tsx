@@ -212,53 +212,17 @@ export default function App() {
     }
   };
 
-  const getAuthHeaders = async (): Promise<Record<string, string>> => {
-    const headers: Record<string, string> = {};
-    if (auth.currentUser) {
-      try {
-        const token = await auth.currentUser.getIdToken();
-        headers['Authorization'] = `Bearer ${token}`;
-      } catch (tokenErr) {
-        console.error("Error retrieving ID token:", tokenErr);
-      }
-    }
-    return headers;
-  };
-
-  const ensureCsrfToken = async (authHeaders: Record<string, string>) => {
-    const now = Date.now();
-    if (csrfTokenRef.current && csrfExpiresAtRef.current > now + 5000) {
-      return;
-    }
-
-    const res = await fetch('/api/security/csrf-token', {
-      method: 'GET',
-      headers: authHeaders,
-      credentials: 'include'
-    });
-
-    if (!res.ok) {
-      throw new Error(`Failed to acquire CSRF token (${res.status})`);
-    }
-
-    const data = await res.json();
-    csrfTokenRef.current = typeof data.csrfToken === 'string' ? data.csrfToken : null;
-    csrfExpiresAtRef.current = typeof data.expiresAt === 'number' ? data.expiresAt : now + (20 * 60 * 1000);
-  };
-
-  const getStateChangingHeaders = async (baseHeaders?: Record<string, string>): Promise<Record<string, string>> => {
-    const authHeaders = await getAuthHeaders();
-    await ensureCsrfToken(authHeaders);
-    return {
-      ...authHeaders,
-      ...(baseHeaders || {}),
-      ...(csrfTokenRef.current ? { 'X-CSRF-Token': csrfTokenRef.current } : {})
-    };
-  };
-
   const refreshQuota = async () => {
     try {
-      const headers = await getAuthHeaders();
+      const headers: Record<string, string> = {};
+      if (auth.currentUser) {
+        try {
+          const token = await auth.currentUser.getIdToken();
+          headers['Authorization'] = `Bearer ${token}`;
+        } catch (tokenErr) {
+          console.error("Error retrieving ID token:", tokenErr);
+        }
+      }
       const res = await fetch("/api/quota", { headers });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
@@ -443,8 +407,6 @@ export default function App() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const generationIdRef = useRef<string | null>(null);
-  const csrfTokenRef = useRef<string | null>(null);
-  const csrfExpiresAtRef = useRef<number>(0);
   const progress = currentTime / (selectedShow.duration || 1);
 
   // --- TTS LOCAL FALLBACK PLAYBACK ENGINE REFS & LOGIC ---
@@ -687,14 +649,11 @@ export default function App() {
         date: selectedShow.date || new Date().toLocaleDateString()
       };
 
-      const shareHeaders = await getStateChangingHeaders({
-        'Content-Type': 'application/json'
-      });
-
       const res = await fetch('/api/share', {
         method: 'POST',
-        headers: shareHeaders,
-        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json'
+        },
         body: JSON.stringify(metadata)
       });
 
@@ -748,15 +707,7 @@ export default function App() {
       await new Promise<void>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open('PUT', uploadUrl, true);
-        xhr.withCredentials = true;
         xhr.setRequestHeader('Content-Type', 'audio/mpeg');
-        const authHeader = shareHeaders['Authorization'];
-        if (authHeader) {
-          xhr.setRequestHeader('Authorization', authHeader);
-        }
-        if (csrfTokenRef.current) {
-          xhr.setRequestHeader('X-CSRF-Token', csrfTokenRef.current);
-        }
         
         xhr.upload.onprogress = (e) => {
           if (e.lengthComputable) {
@@ -795,15 +746,7 @@ export default function App() {
         await new Promise<void>((resolve, reject) => {
           const xhr = new XMLHttpRequest();
           xhr.open('PUT', uploadCoverUrl, true);
-          xhr.withCredentials = true;
           xhr.setRequestHeader('Content-Type', 'image/png');
-          const authHeader = shareHeaders['Authorization'];
-          if (authHeader) {
-            xhr.setRequestHeader('Authorization', authHeader);
-          }
-          if (csrfTokenRef.current) {
-            xhr.setRequestHeader('X-CSRF-Token', csrfTokenRef.current);
-          }
           
           xhr.upload.onprogress = (e) => {
             if (e.lengthComputable) {
@@ -1087,9 +1030,17 @@ export default function App() {
     generationIdRef.current = generationId;
 
     try {
-      const headers = await getStateChangingHeaders({
+      const headers: Record<string, string> = {
         'Content-Type': 'application/json',
-      });
+      };
+      if (auth.currentUser) {
+        try {
+          const token = await auth.currentUser.getIdToken();
+          headers['Authorization'] = `Bearer ${token}`;
+        } catch (tokenErr) {
+          console.error("Error retrieving ID token:", tokenErr);
+        }
+      }
 
       console.log("[Client] Sending POST request to /api/generate-show with payload:", {
         topic: p,
@@ -1101,7 +1052,6 @@ export default function App() {
       const response = await fetch('/api/generate-show', {
         method: 'POST',
         headers,
-        credentials: 'include',
         body: JSON.stringify({
           topic: p,
           duration: d,
@@ -1312,13 +1262,9 @@ export default function App() {
     }
     if (generationIdRef.current) {
       try {
-        const cancelHeaders = await getStateChangingHeaders({
-          'Content-Type': 'application/json'
-        });
         await fetch('/api/cancel-show', {
           method: 'POST',
-          headers: cancelHeaders,
-          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ generationId: generationIdRef.current })
         });
       } catch (err) {

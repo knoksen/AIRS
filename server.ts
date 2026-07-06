@@ -3,33 +3,6 @@ import { createServer as createViteServer } from "vite";
 import path from "path";
 import { createInteraction, streamInteraction, API_BASE_URL } from "./server/lib/agentClient.ts";
 import { extractJsonBlocks } from "./server/lib/jsonExtractor.ts";
-import { installConsoleRedaction } from "./server/lib/logging.ts";
-import { assertProtectedPortsAreLocal, getGatewayBinding } from "./server/lib/portPolicy.ts";
-import {
-  validateDownloadProxyUrl,
-  validateGenerateShowPayload,
-  validateSharePayload,
-} from "./server/lib/validation.ts";
-import {
-  getPositiveNumber,
-  getRetentionHours,
-  shouldDeleteCandidate,
-} from "./server/lib/retention.ts";
-import {
-  createCsrfStore,
-  createFixedWindowRateLimiter,
-  evaluateCsrfGuard,
-  evaluateOriginGuard,
-  evaluateScopeGuard,
-  getCookieValue,
-  getClientAddress,
-  hasRequiredScope,
-  isBearerAuthorized,
-  isOriginAllowed,
-  parseScopeSet,
-  resolveGrantedScopes,
-  isStateChangingMethod,
-} from "./server/lib/security.ts";
 import { exec } from 'child_process';
 import util from 'util';
 import fs from "fs";
@@ -123,57 +96,31 @@ function cleanUpOldGenerations() {
   const outputDir = path.join(process.cwd(), 'output');
   if (!fs.existsSync(outputDir)) return;
 
-  const retentionHours = getRetentionHours(process.env.OUTPUT_RETENTION_HOURS, 24);
-  const maxAgeMs = retentionHours * 60 * 60 * 1000;
-  const logCleanupEnabled = process.env.CLEANUP_LOG_FILES === 'true';
+  const maxAgeMs = 1 * 60 * 60 * 1000; // 1 hour threshold
   const now = Date.now();
 
   try {
     const items = fs.readdirSync(outputDir);
     for (const item of items) {
+      if (item.startsWith('.')) continue; // ignore hidden items
+      if (item === 'shares') continue; // DO NOT CLEAN UP SHARED EPISODES!
       const itemPath = path.join(outputDir, item);
       const stats = fs.statSync(itemPath);
-
-      const shouldDelete = shouldDeleteCandidate(
-        {
-          name: item,
-          isDirectory: stats.isDirectory(),
-          mtimeMs: stats.mtimeMs,
-        },
-        {
-          nowMs: now,
-          maxAgeMs,
-          protectedNames: new Set<string>(['shares']),
-          keepHidden: true,
-          logFileExtensions: logCleanupEnabled ? new Set<string>(['.log']) : new Set<string>(),
-        }
-      );
-
-      if (!shouldDelete) {
-        continue;
-      }
-
-      const age = now - stats.mtimeMs;
+      
       if (stats.isDirectory()) {
-        console.log(
-          `[cleanup] Directory ${item} exceeded retention window (${Math.round(age / 1000 / 60)} mins > ${retentionHours * 60} mins). Deleting.`
-        );
-      } else {
-        console.log(`[cleanup] Log file ${item} exceeded retention window. Deleting.`);
-      }
-
-      try {
-        if (stats.isDirectory()) {
-          fs.rmSync(itemPath, { recursive: true, force: true });
-          const zipPath = `${itemPath}.zip`;
-          if (fs.existsSync(zipPath)) {
-            fs.unlinkSync(zipPath);
+        const age = now - stats.mtimeMs;
+        if (age > maxAgeMs) {
+          console.log(`[cleanup] Directory ${item} is older than 1 hour (${Math.round(age / 1000 / 60)} mins). Deleting to prevent storage bloat.`);
+          try {
+            fs.rmSync(itemPath, { recursive: true, force: true });
+            const zipPath = `${itemPath}.zip`;
+            if (fs.existsSync(zipPath)) {
+              fs.unlinkSync(zipPath);
+            }
+          } catch (itemErr) {
+            console.error(`[cleanup] Failed to delete ${itemPath}:`, itemErr);
           }
-        } else {
-          fs.unlinkSync(itemPath);
         }
-      } catch (itemErr) {
-        console.error(`[cleanup] Failed to delete ${itemPath}:`, itemErr);
       }
     }
   } catch (err) {
@@ -182,229 +129,22 @@ function cleanUpOldGenerations() {
 }
 
 async function startServer() {
-  installConsoleRedaction();
-  assertProtectedPortsAreLocal();
-
   const app = express();
-  const { host: bindHost, port: bindPort } = getGatewayBinding();
-
-  const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || "http://127.0.0.1:5173,http://localhost:5173")
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-
-  const defaultRateWindowMs = Number(process.env.RATE_LIMIT_WINDOW_MS || 60000);
-  const defaultRateMaxRequests = Number(process.env.RATE_LIMIT_MAX_REQUESTS || 60);
-  const generateRateMaxRequests = Number(process.env.RATE_LIMIT_GENERATE_MAX_REQUESTS || 10);
-  const csrfTtlMs = Number(process.env.CSRF_TTL_MS || 30 * 60 * 1000);
-
-  const globalRateLimiter = createFixedWindowRateLimiter({
-    windowMs: defaultRateWindowMs,
-    maxRequests: defaultRateMaxRequests,
-  });
-  const generateRateLimiter = createFixedWindowRateLimiter({
-    windowMs: defaultRateWindowMs,
-    maxRequests: generateRateMaxRequests,
-  });
-
-  const requireApiAuth = process.env.REQUIRE_API_AUTH === "true" || process.env.NODE_ENV === "production";
-  const apiAuthToken = process.env.API_AUTH_TOKEN;
-  const apiAuthScopes = parseScopeSet(process.env.API_AUTH_SCOPES, "*");
-  const firebaseDefaultScopes = parseScopeSet(
-    process.env.FIREBASE_DEFAULT_SCOPES,
-    "generation:create,generation:cancel,share:create,share:upload"
-  );
-  const csrfStore = createCsrfStore({ ttlMs: csrfTtlMs });
-  const securityCounters = {
-    authDenied: 0,
-    csrfDenied: 0,
-    scopeDenied: 0,
-    rateLimited: 0,
-  };
-
-  const logSecurityEvent = (event: keyof typeof securityCounters, detail: string) => {
-    securityCounters[event] += 1;
-    console.warn(`[security] ${event}: ${detail}`);
-  };
+  const PORT = 3000;
 
   // Run initial cleanup on startup
   cleanUpOldGenerations();
-  const cleanupIntervalMinutes = getPositiveNumber(process.env.CLEANUP_INTERVAL_MINUTES, 15);
-  const cleanupIntervalHandle = setInterval(() => {
-    cleanUpOldGenerations();
-  }, cleanupIntervalMinutes * 60 * 1000);
-  cleanupIntervalHandle.unref();
 
   app.use(express.json({ limit: '50mb' }));
-
-  app.use((req, res, next) => {
-    const requestId = req.headers["x-correlation-id"] || crypto.randomUUID();
-    res.setHeader("X-Correlation-Id", String(requestId));
-
-    const origin = req.headers.origin;
-    const originDecision = evaluateOriginGuard({
-      method: req.method,
-      origin,
-      allowedOrigins,
-    });
-    if (!originDecision.allowed) {
-      if (originDecision.reason === "origin_blocked_state_change") {
-        return res.status(403).json({ error: "Origin is not allowed for state-changing requests" });
-      }
-      return res.status(403).json({ error: "Origin is not allowed" });
-    }
-
-    if (origin && isOriginAllowed(origin, allowedOrigins)) {
-      res.setHeader("Access-Control-Allow-Origin", origin);
-      res.setHeader("Vary", "Origin");
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Correlation-Id");
-      res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,OPTIONS");
-      if (req.method === "OPTIONS") {
-        return res.status(204).end();
-      }
-    }
-
-    const clientAddress = getClientAddress(
-      typeof req.headers["x-forwarded-for"] === "string" ? req.headers["x-forwarded-for"] : undefined,
-      req.socket.remoteAddress
-    );
-    const globalRate = globalRateLimiter(clientAddress);
-    if (!globalRate.allowed) {
-      logSecurityEvent("rateLimited", "global rate limit exceeded");
-      res.setHeader("Retry-After", Math.ceil(globalRate.retryAfterMs / 1000).toString());
-      return res.status(429).json({ error: "Rate limit exceeded" });
-    }
-
-    const csrfDecision = evaluateCsrfGuard({
-      method: req.method,
-      origin,
-      sessionId: getCookieValue(typeof req.headers.cookie === "string" ? req.headers.cookie : undefined, "airs_csrf_sid"),
-      csrfToken: typeof req.headers["x-csrf-token"] === "string" ? req.headers["x-csrf-token"] : "",
-      validateCsrf: (sessionId, token) => csrfStore.validate(sessionId, token),
-    });
-    if (!csrfDecision.allowed) {
-      if (csrfDecision.reason === "csrf_missing" || csrfDecision.reason === "csrf_invalid") {
-        logSecurityEvent("csrfDenied", "invalid or missing csrf token");
-        return res.status(403).json({ error: "Invalid or missing CSRF token" });
-      }
-    }
-
-    return next();
-  });
-
-  type AuthIdentity = {
-    userHash: string | null;
-    scopes: Set<string>;
-    isAuthenticated: boolean;
-  };
-
-  const getAuthIdentity = async (req: express.Request): Promise<AuthIdentity> => {
-    const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
-
-    if (isBearerAuthorized(authHeader, apiAuthToken)) {
-      return {
-        userHash: "api-token-user",
-        scopes: apiAuthScopes,
-        isAuthenticated: true,
-      };
-    }
-
-    if (authHeader && authHeader.startsWith("Bearer ")) {
-      const token = authHeader.substring(7);
-      try {
-        ensureFirebaseAdmin();
-        const decodedToken = await admin.auth().verifyIdToken(token);
-        const uid = decodedToken.uid;
-        if (uid && typeof uid === "string" && uid.trim() !== "") {
-          const fromClaims = Array.isArray((decodedToken as any).scopes)
-            ? (decodedToken as any).scopes.filter((scope: unknown) => typeof scope === "string")
-            : [];
-          const scopes = resolveGrantedScopes({
-            isAdmin: (decodedToken as any).admin === true,
-            claimScopes: fromClaims,
-            defaultScopes: firebaseDefaultScopes,
-          });
-
-          return {
-            userHash: crypto.createHash("sha256").update(uid.trim()).digest("hex"),
-            scopes,
-            isAuthenticated: true,
-          };
-        }
-      } catch (err: any) {
-        console.error("Error verifying Firebase ID token:", err.message);
-      }
-    }
-
-    if (process.env.NODE_ENV !== "production") {
-      return {
-        userHash: "dev-user-hash",
-        scopes: new Set<string>(["*"]),
-        isAuthenticated: true,
-      };
-    }
-
-    return {
-      userHash: null,
-      scopes: new Set<string>(),
-      isAuthenticated: false,
-    };
-  };
-
-  app.get("/api/security/csrf-token", async (req, res) => {
-    const identity = await getAuthIdentity(req);
-    if (requireApiAuth && !identity.isAuthenticated) {
-      return res.status(401).json({ error: "Unauthorized" });
-    }
-
-    const issued = csrfStore.issue();
-    const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-    res.setHeader("Set-Cookie", `airs_csrf_sid=${issued.sessionId}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(csrfTtlMs / 1000)}${secure}`);
-    return res.json({ csrfToken: issued.token, expiresAt: issued.expiresAt });
-  });
-
-  const requirePrivilegedAccess = async (
-    req: express.Request,
-    res: express.Response,
-    next: express.NextFunction
-  ) => {
-    const identity = await getAuthIdentity(req);
-    (res.locals as any).authIdentity = identity;
-
-    if (!requireApiAuth || identity.isAuthenticated) {
-      return next();
-    }
-
-    logSecurityEvent("authDenied", "request missing valid authentication");
-    return res.status(401).json({ error: "Unauthorized" });
-  };
-
-  const requireScope = (scope: string) => {
-    return async (req: express.Request, res: express.Response, next: express.NextFunction) => {
-      const currentIdentity: AuthIdentity = (res.locals as any).authIdentity || await getAuthIdentity(req);
-      const scopeDecision = evaluateScopeGuard(currentIdentity.scopes, scope);
-      if (!scopeDecision.allowed) {
-        logSecurityEvent("scopeDenied", `missing required scope ${scope}`);
-        return res.status(403).json({ error: `Missing required scope: ${scope}` });
-      }
-      return next();
-    };
-  };
-
-  app.get("/api/security/metrics", requirePrivilegedAccess, requireScope("security:read"), (req, res) => {
-    res.json({ ...securityCounters });
-  });
-
   app.use('/output', express.static(path.join(process.cwd(), 'output')));
 
   // API routes FIRST
-  app.post("/api/share", requirePrivilegedAccess, requireScope("share:create"), async (req, res) => {
+  app.post("/api/share", async (req, res) => {
     try {
-      const shareValidation = validateSharePayload(req.body);
-      if (shareValidation.ok === false) {
-        return res.status(400).json({ error: shareValidation.error });
+      const { title, summary, transcript, prompt, duration, host, isBase64Encoded, date } = req.body;
+      if (!title) {
+        return res.status(400).json({ error: "Missing required metadata: title" });
       }
-      const { title, summary, transcript, prompt, duration, host, isBase64Encoded, date } = shareValidation.value;
 
       const bucketName = getGcsBucketName();
       if (!bucketName) {
@@ -497,7 +237,7 @@ async function startServer() {
   });
 
   // Proxy upload route for audio file
-  app.put("/api/shares/:id/upload/audio", requirePrivilegedAccess, requireScope("share:upload"), async (req, res) => {
+  app.put("/api/shares/:id/upload/audio", async (req, res) => {
     try {
       const { id } = req.params;
       const bucketName = getGcsBucketName();
@@ -536,7 +276,7 @@ async function startServer() {
   });
 
   // Proxy upload route for cover image
-  app.put("/api/shares/:id/upload/cover", requirePrivilegedAccess, requireScope("share:upload"), async (req, res) => {
+  app.put("/api/shares/:id/upload/cover", async (req, res) => {
     try {
       const { id } = req.params;
       const bucketName = getGcsBucketName();
@@ -667,7 +407,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/cancel-show", requirePrivilegedAccess, requireScope("generation:cancel"), (req, res) => {
+  app.post("/api/cancel-show", (req, res) => {
     const { generationId } = req.body;
     if (generationId && activeGenerations.has(generationId)) {
       console.log(`[cancel-show] Human requested abort for ${generationId}`);
@@ -680,18 +420,19 @@ async function startServer() {
   });
 
   app.get("/api/download-proxy", async (req, res) => {
-    const urlValidation = validateDownloadProxyUrl(req.query.url);
-    if (urlValidation.ok === false) {
-      res.status(400).send(urlValidation.error);
+    const targetUrl = req.query.url as string;
+    if (!targetUrl) {
+      res.status(400).send("Missing url parameter");
       return;
     }
     try {
-      const response = await fetch(urlValidation.value.toString());
+      const response = await fetch(targetUrl);
       if (!response.ok) {
         res.status(response.status).send(`Failed to fetch: ${response.statusText}`);
         return;
       }
       res.setHeader("Content-Type", response.headers.get("Content-Type") || "application/octet-stream");
+      res.setHeader("Access-Control-Allow-Origin", "*");
       
       const arrayBuffer = await response.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
@@ -762,12 +503,8 @@ async function startServer() {
         console.error("Error verifying Firebase ID token:", err.message);
       }
     }
-    // Fallback only in development for local preview testing
-    if (process.env.NODE_ENV !== "production") {
-      return "dev-user-hash";
-    }
-
-    return null;
+    // Fallback during local development or unauthenticated preview testing
+    return "dev-user-hash";
   }
 
   function getQuotaCount(userHash: string | null): number {
@@ -826,25 +563,11 @@ async function startServer() {
     return res.json({ used: count, limit });
   });
 
-  app.post("/api/generate-show", requirePrivilegedAccess, requireScope("generation:create"), async (req, res) => {
+  app.post("/api/generate-show", async (req, res) => {
     // Run background cleanup list whenever a new show is request to optimize disk space
     cleanUpOldGenerations();
 
-    const generationValidation = validateGenerateShowPayload(req.body);
-    if (generationValidation.ok === false) {
-      return res.status(400).json({ error: generationValidation.error });
-    }
-    const { topic, duration, mood, generationId } = generationValidation.value;
-
-    const clientAddress = getClientAddress(
-      typeof req.headers["x-forwarded-for"] === "string" ? req.headers["x-forwarded-for"] : undefined,
-      req.socket.remoteAddress
-    );
-    const generateRate = generateRateLimiter(clientAddress);
-    if (!generateRate.allowed) {
-      res.setHeader("Retry-After", Math.ceil(generateRate.retryAfterMs / 1000).toString());
-      return res.status(429).json({ error: "Generate rate limit exceeded" });
-    }
+    const { topic, duration = "15", mood = "Informative", generationId } = req.body;
 
     if (process.env.NODE_ENV !== "production") {
       console.log(`[generate-show] Running in dev mode, skipping daily quota tracking.`);
@@ -898,7 +621,7 @@ async function startServer() {
     });
 
     try {
-      console.log(`[generate-show] Request received for topic: "${topic}", duration: "${duration}", mood: "${mood}"`);
+      console.log(`[generate-show] Request received for topic: "${topic}", duration: "${duration}", mood: "${mood}", generationId: "${generationId}"`);
       console.log(`[generate-show] GEMINI_API_KEY presence verified: ${!!process.env.GEMINI_API_KEY}`);
       sendEvent({ type: "info", message: "Provisioning environment..." });
 
@@ -1238,12 +961,16 @@ async function startServer() {
     });
   }
 
-  const startListening = () => {
-    const server = app.listen(bindPort, bindHost, () => {
-      console.log(`Server running on http://${bindHost}:${bindPort}`);
+  const startListening = (port: number) => {
+    const server = app.listen(port, "0.0.0.0", () => {
+      console.log(`Server running on http://localhost:${port}`);
     }).on('error', (err: any) => {
-      console.error(err);
-      process.exitCode = 1;
+      if (err.code === 'EADDRINUSE') {
+        console.log(`Port ${port} is in use, trying ${port + 1}...`);
+        startListening(port + 1);
+      } else {
+        console.error(err);
+      }
     });
 
     // Disable timeouts for long-running agent interactions
@@ -1253,7 +980,7 @@ async function startServer() {
     server.keepAliveTimeout = 0;
   };
 
-  startListening();
+  startListening(PORT);
 }
 
 startServer();

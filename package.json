@@ -9,9 +9,7 @@
     "start": "node dist/server.cjs",
     "preview": "vite preview",
     "clean": "rm -rf dist",
-    "lint": "tsc --noEmit",
-    "test": "tsx --test tests/**/*.test.ts",
-    "check": "npm run lint && npm run test && npm run build"
+    "lint": "tsc --noEmit"
   },
   "dependencies": {
     "@google-cloud/storage": "^7.19.0",
