@@ -315,6 +315,15 @@ function parseAgentEvent(
     };
   }
 
+  // Gracefully ignore expected lifecycle events without printing unhandled warnings
+  if (
+    eventType === "interaction.created" ||
+    eventType === "step.start" ||
+    eventType === "step.stop"
+  ) {
+    return null;
+  }
+
   console.log(`[parseAgentEvent] Diagnostic: Unhandled event_type="${eventType}":`, JSON.stringify(event).substring(0, 300));
   return null;
 }
