@@ -15,6 +15,10 @@ export default defineConfig(() => {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modifyâfile watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
+      watch: {
+        // Ignore packaging output to avoid EBUSY file-lock crashes on Windows
+        ignored: ['**/release/**', '**/node_modules/**']
+      }
     },
   };
 });

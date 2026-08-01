@@ -2,7 +2,16 @@ node_modules/
 build/
 dist/
 coverage/
+release/
+.codacy/
+.snapshots/
 .DS_Store
 *.log
+package-win*.log
 .env*
 !.env.example
+
+
+# Ignore VS Code AI/Codacy tool folders
+.github/instructions/
+.github\instructions\codacy.instructions.md
