@@ -37,4 +37,10 @@ npm run package:win
 
 The installer is produced at `release/installer/AIRS-Setup.exe`.
 
+## GitHub Pages
+
+- The repository includes a GitHub Pages landing page in `docs/index.md`.
+- A Pages deployment workflow is defined in `.github/workflows/pages.yml`.
+- Once Pages is enabled for this repo, the site can publish from the generated `docs/` content.
+
 See the developer slide-deck for additional details and troubleshooting: [docs/presentation.md](docs/presentation.md)
