@@ -18,3 +18,23 @@ View your app in AI Studio: https://ai.studio/apps/80f11221-af05-48e6-a562-8b24b
 2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
 3. Run the app:
    `npm run dev`
+
+## Packaging (Windows)
+
+To build and create a Windows installer locally:
+
+1. Build production assets and server bundle:
+
+```bash
+npm run dist
+```
+
+2. Create Windows installer:
+
+```bash
+npm run package:win
+```
+
+The installer is produced at `release/installer/AIRS-Setup.exe`.
+
+See the developer slide-deck for additional details and troubleshooting: [docs/presentation.md](docs/presentation.md)

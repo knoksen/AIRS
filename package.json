@@ -2,14 +2,49 @@
   "name": "echo-radio",
   "private": true,
   "version": "0.0.0",
+  "description": "A desktop wrapper for the AIRS app",
+  "author": "AIRS",
   "type": "module",
+  "main": "electron-main.js",
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
+    "dist": "npm run build",
     "start": "node dist/server.cjs",
+    "start:desktop": "electron .",
+    "package:win": "npm run dist && node package-win.js",
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit"
+  },
+  "build": {
+    "appId": "com.knoksen.airs",
+    "productName": "AIRS",
+    "asar": false,
+    "files": [
+      "electron-main.js",
+      "dist/**/*",
+      "public/**/*",
+      "assets/**/*",
+      "server/**/*",
+      "firebase-applet-config.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "publisherName": "AIRS",
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true
+    }
   },
   "dependencies": {
     "@google-cloud/storage": "^7.19.0",
@@ -37,6 +72,9 @@
     "@types/node": "^22.14.0",
     "@types/pako": "^2.0.4",
     "autoprefixer": "^10.4.21",
+    "electron": "^43.2.0",
+    "electron-packager": "^17.1.2",
+    "electron-winstaller": "^5.4.4",
     "tailwindcss": "^4.1.14",
     "tsx": "^4.21.0",
     "typescript": "~5.8.2",
